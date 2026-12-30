@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Casa Anônima</title>
+<style>
+:root{--bg:#15121f;--card:#221d33;--line:#3a3354;--tx:#f3f0fa;--mut:#a79fbf;--ac:#ffb020;--red:#ff5d73}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--tx);font:16px/1.45 system-ui,sans-serif}
+main{max-width:640px;margin:auto;padding:16px}h1{font-size:1.4rem}h2{font-size:1.1rem;margin:0 0 8px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;margin:12px 0}
+button,input,textarea{font:inherit;color:var(--tx);background:var(--card);border:1px solid var(--line);border-radius:8px;padding:9px 13px}
+input[type=text],input[type=password],textarea{width:100%}button{cursor:pointer}button.pri{background:var(--ac);color:#201500;border-color:var(--ac);font-weight:600}
+button:disabled{opacity:.5}.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:8px 0}
+.mut{color:var(--mut);font-size:.88rem}.erro{color:var(--red)}.bio{white-space:pre-wrap;overflow-wrap:anywhere}
+.av{width:44px;height:44px;border-radius:50%;object-fit:cover}
+</style>
+</head>
+<body>
+<main>
+<h1>🏝️ Casa Anônima</h1>
+<div id="tela">Carregando...</div>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script>
+const URL_SB="https://ogzgjazrakyqmagivpqq.supabase.co";
+const CHAVE="sb_publishable_Me9y5lv6cVE9NMmTW2VMBQ_F-IbizmH"; // chave pública
+const sb=supabase.createClient(URL_SB,CHAVE);
+const tela=document.getElementById("tela");
+let user=null,adm=false,perfis=[],editando=false,aberto="";
+
+// o Supabase exige um e-mail: criamos um interno a partir do nome, que nunca recebe mensagens
+const DOMINIO="@casaanonima.local";
+function apelido(nome){const n=nome.normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase();
+  return n.length>=2&&n.length<=20&&/^[a-z0-9]+( [a-z0-9]+)*$/.test(n)?n.replace(/ /g,"."):""}
+
+function el(tag,txt,pai,cls){const e=document.createElement(tag);if(txt!=null)e.textContent=txt;if(cls)e.className=cls;pai&&pai.append(e);return e}
+function btn(txt,pai,fn,cls){const b=el("button",txt,pai,cls);b.onclick=async()=>{b.disabled=true;try{await fn()}catch(e){alert(e.message||"Algo deu errado")}b.disabled=false};return b}
+function ok(r){if(r.error)throw r.error;return r.data}
+const cartao=t=>{const c=el("div",null,tela,"card");if(t)el("h2",t,c);return c};
+// só mostra fotos guardadas no próprio projeto
+function avatar(p,pai){if(p.foto&&p.foto.startsWith(URL_SB+"/storage/")){const i=el("img",null,pai,"av");i.src=p.foto;i.alt=""}}
+
+async function carregar(){
+  try{
+    const {data:{session}}=await sb.auth.getSession();
+    user=session?session.user:null;
+    if(user){adm=ok(await sb.rpc("sou_adm"));perfis=ok(await sb.from("perfis").select("*").order("nome"))}
+    desenhar();
+  }catch(e){tela.textContent="";const c=cartao("Não foi possível carregar");el("p",e.message,c,"erro");btn("Tentar de novo",c,carregar)}
+}
+const sair=async()=>{await sb.auth.signOut();editando=false;aberto="";await carregar()};
+
+function desenhar(){
+  tela.textContent="";
+  if(!user){
+    const c=cartao("Entre para jogar");
+    el("p","Os outros participantes veem só o nome, a foto e a bio que você escolher. O adm lê todas as mensagens.",c,"mut");
+    el("p","Nome no jogo (não use o seu nome real)",c);const quem=el("input",null,c);quem.type="text";quem.maxLength=20;quem.autocomplete="username";
+    el("p","Senha (pelo menos 6 caracteres)",c);const senha=el("input",null,c);senha.type="password";senha.autocomplete="current-password";
+    const erro=el("p","",c,"erro"),r=el("div",null,c,"row");
+    const acessar=async novo=>{
+      erro.textContent="";
+      const nome=quem.value.trim().replace(/\s+/g," "),chave=apelido(nome);
+      if(!chave){erro.textContent="Use de 2 a 20 caracteres: só letras, números e espaços.";return}
+      if(senha.value.length<6){erro.textContent="A senha precisa de 6 caracteres ou mais.";return}
+      const dados={email:chave+DOMINIO,password:senha.value};
+      if(novo)dados.options={data:{usuario:nome}};
+      const res=novo?await sb.auth.signUp(dados):await sb.auth.signInWithPassword(dados);
+      if(res.error){erro.textContent=/already registered/i.test(res.error.message)?"Esse nome já tem conta. Se for sua, toque em Entrar.":/invalid login/i.test(res.error.message)?"Nome ou senha incorretos.":res.error.message;return}
+      if(!res.data.session){erro.textContent="Conta criada, mas o site ainda exige confirmação. Avise o adm.";return}
+      await carregar();
+    };
+    btn("Entrar",r,()=>acessar(false),"pri");btn("Criar conta",r,()=>acessar(true));
+    el("p","Guarde sua senha: é com ela que você volta ao seu perfil. Não repita uma senha que você usa em outro lugar.",c,"mut");
+    return;
+  }
+  const eu=perfis.find(p=>p.id===user.id);
+  if(adm)painel();
+  else if(!eu||editando)formulario(eu);
+  else if(!eu.aprovado){
+    const c=cartao("⏳ Sala de espera");avatar(eu,c);el("p",eu.nome+", seu perfil foi criado. Aguarde o adm aprovar.",c);
+    const r=el("div",null,c,"row");btn("Já fui aprovado?",r,carregar,"pri");btn("Editar perfil",r,()=>{editando=true;desenhar()});
+  }else participantes();
+  const r=el("div",null,tela,"row");btn("Sair",r,sair);
+}
+
+function formulario(eu){
+  const c=cartao(eu?"Editar perfil":"Crie seu perfil");
+  el("p","Não use seu nome real nem foto que identifique você.",c,"mut");
+  el("p","Nome no jogo",c);const nome=el("input",null,c);nome.type="text";nome.maxLength=20;nome.value=eu?eu.nome:(user.user_metadata?.usuario||"");nome.readOnly=true;
+  el("p","Bio",c);const bio=el("textarea",null,c);bio.maxLength=150;bio.rows=3;bio.value=eu?eu.bio:"";
+  el("p","Foto (opcional)",c);const foto=el("input",null,c);foto.type="file";foto.accept="image/*";
+  const erro=el("p","",c,"erro"),r=el("div",null,c,"row");
+  btn("Salvar",r,async()=>{
+    erro.textContent="";
+    const n=nome.value.trim();
+    if(!n){erro.textContent="Escolha um nome.";return}
+    const dados={nome:n,bio:bio.value.trim()};
+    try{
+      if(foto.files[0]){
+        const caminho=user.id+"/perfil.jpg";
+        ok(await sb.storage.from("fotos").upload(caminho,await reduzir(foto.files[0]),{upsert:true,contentType:"image/jpeg"}));
+        dados.foto=sb.storage.from("fotos").getPublicUrl(caminho).data.publicUrl+"?v="+Date.now();
+      }
+      ok(eu?await sb.from("perfis").update(dados).eq("id",user.id):await sb.from("perfis").insert({id:user.id,...dados}));
+    }catch(e){erro.textContent=e.code==="23505"?"Esse nome já está em uso.":e.code==="23514"?"Esse nome não pode ser usado.":e.message;return}
+    editando=false;await carregar();
+  },"pri");
+  if(eu)btn("Cancelar",r,()=>{editando=false;desenhar()});
+}
+
+// corta a foto em quadrado e diminui o tamanho
+async function reduzir(arquivo){
+  let img;try{img=await createImageBitmap(arquivo)}catch{throw new Error("Não consegui abrir essa imagem. Use JPG ou PNG.")}
+  const lado=Math.min(img.width,img.height),cv=document.createElement("canvas");cv.width=cv.height=256;
+  cv.getContext("2d").drawImage(img,(img.width-lado)/2,(img.height-lado)/2,lado,lado,0,0,256,256);
+  return new Promise(r=>cv.toBlob(r,"image/jpeg",.85));
+}
+
+function linha(p,pai){const r=el("div",null,pai,"row");avatar(p,r);btn(p.nome,r,()=>{aberto=aberto===p.id?"":p.id;desenhar()});
+  if(aberto===p.id)el("p",p.bio||"Sem bio ainda.",pai,"bio");return r}
+
+function participantes(){
+  const c=cartao("👥 Participantes");
+  perfis.filter(p=>p.aprovado).forEach(p=>linha(p,c));
+  const r=el("div",null,c,"row");btn("Atualizar",r,carregar);btn("Editar meu perfil",r,()=>{editando=true;desenhar()});
+}
+
+function painel(){
+  const espera=perfis.filter(p=>!p.aprovado),dentro=perfis.filter(p=>p.aprovado);
+  const remover=(p,r)=>btn("Remover",r,async()=>{if(confirm("Remover "+p.nome+"?")){ok(await sb.from("perfis").delete().eq("id",p.id));await carregar()}});
+  const a=cartao("Painel do adm: esperando aprovação ("+espera.length+")");
+  if(!espera.length)el("p","Ninguém esperando.",a,"mut");
+  espera.forEach(p=>{const r=linha(p,a);btn("Aprovar",r,async()=>{ok(await sb.rpc("aprovar",{pessoa:p.id}));await carregar()},"pri");remover(p,r)});
+  btn("Atualizar",a,carregar);
+  const b=cartao("Na casa ("+dentro.length+")");
+  dentro.forEach(p=>remover(p,linha(p,b)));
+}
+
+carregar();
+</script>
+</body>
+</html>
